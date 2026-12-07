@@ -253,15 +253,25 @@ def update_user():
 
 @app.route('/api/v1/cache/load', methods=['POST'])
 def load_cache():
-    """🚨 Pickle deserialization"""
-    data = request.get_json().get('cache_data')
-    
+    """🚨 Insecure deserialization - SIMULATED on the public demo (real pickle.loads = RCE)"""
+    import pickletools
+    data = (request.get_json(silent=True) or {}).get('cache_data', '')
     try:
-        # ❌ VULNERABLE: Pickle deserialization
-        cache = pickle.loads(base64.b64decode(data))
-        return jsonify({"cache": str(cache)})
-    except:
+        raw = base64.b64decode(data)
+        ops = list(pickletools.genops(raw))
+    except Exception:
         return jsonify({"error": "Invalid cache data"}), 400
+
+    dangerous = {"REDUCE", "GLOBAL", "STACK_GLOBAL", "INST", "OBJ", "NEWOBJ", "NEWOBJ_EX", "BUILD"}
+    hits = sorted({op.name for op, arg, pos in ops if op.name in dangerous})
+    imports = [arg for op, arg, pos in ops if op.name == "GLOBAL"]
+    return jsonify({
+        "vulnerable": True,
+        "would_execute_code": bool(hits),
+        "dangerous_opcodes": hits,
+        "imports_requested": imports,
+        "note": "A real pickle.loads() here executes this payload. Disabled on the public demo."
+    })
 
 # ============================================
 # VULNERABILITY 10: MISSING SECURITY HEADERS
