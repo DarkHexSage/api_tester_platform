@@ -1,76 +1,45 @@
-services:
-  postgres:
-    image: postgres:15-alpine
-    container_name: security-api-db
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    ports:
-      - "32774:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    networks:
-      - security-api-network
+# API Security Testing Suite
+# No ports are published. Caddy proxies the domain to security-api-frontend:3000 over the
+# "apitester_default" network, and the frontend's nginx routes /security-api/secure|insecure/
+# to the two APIs. Run ./deploy.sh <domain>. Local use without Caddy: docker-compose.local.yml
+name: apitester
 
+services:
   secure-api:
-    build:
-      context: ./backend/secure
-      dockerfile: Dockerfile
+    build: ./backend/secure
     container_name: security-api-secure
+    restart: unless-stopped
     environment:
-      NODE_ENV: production
-      PORT: 8001
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USER: postgres
-      DB_PASSWORD: postgres
-    ports:
-      - "32772:8001"  # ← CAMBIO: mapea 8001 interno a 3000 externo
-    depends_on:
-      - postgres
-    networks:
-      - security-api-network
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in .env (deploy.sh creates it)}"
+      JWT_EXPIRATION_HOURS: "24"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:5000}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   insecure-api:
-    build:
-      context: ./backend/insecure
-      dockerfile: Dockerfile
+    build: ./backend/insecure
     container_name: security-api-insecure
-    environment:
-      NODE_ENV: development
-      PORT: 8000
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USER: postgres
-      DB_PASSWORD: postgres
-    ports:
-      - "32773:8000"  # ← CAMBIO: mapea 8000 interno a 3001 externo
-    depends_on:
-      - postgres
-    networks:
-      - security-api-network
+    restart: unless-stopped
+    # Intentionally vulnerable app -> boxed in as tightly as possible
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    pids_limit: 64
 
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile
       args:
-        - PUBLIC_URL=/security-api
+        PUBLIC_URL: /security-api
     container_name: security-api-frontend
-    ports:
-      - "5000:3000"
-    environment:
-      - REACT_APP_API_URL=/security-api/secure/api
-      - REACT_APP_API_URL=/security-api/insecure/api
+    restart: unless-stopped
     depends_on:
       - secure-api
       - insecure-api
-    networks:
-      - security-api-network
-
-volumes:
-  postgres_data:
-
-networks:
-  security-api-network:
-    driver: bridge

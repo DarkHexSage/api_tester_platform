@@ -9,7 +9,6 @@
 [![React](https://img.shields.io/badge/React-18%2B-61dafb?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ed?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
 
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![OWASP](https://img.shields.io/badge/OWASP-Top%2010-ff6b00?style=for-the-badge&logo=owasp&logoColor=white)](https://owasp.org/)
 [![License](https://img.shields.io/badge/License-Educational-green?style=for-the-badge)](LICENSE)
 [![Status](https://img.shields.io/badge/Status-Active-success?style=for-the-badge)](#)
@@ -27,47 +26,54 @@
 | Feature | Details |
 |---------|---------|
 | 🔄 **Dual API Mode** | Compare secure & insecure implementations side-by-side |
-| 🛣️ **17 Endpoints** | Full CRUD operations with real production vulnerabilities |
+| 🛣️ **13 + 14 Endpoints** | Same routes, secure vs vulnerable implementations |
 | 🎯 **Real Vulnerabilities** | All 10 OWASP Top flaws demonstrated with live examples |
 | 📊 **Interactive Dashboard** | Test both APIs simultaneously with live feedback |
 | 🎨 **Glass UI** | Professional modern interface with real-time validation |
-| 🐳 **Docker Ready** | One-command setup with docker-compose |
+| 🐳 **Docker Ready** | One-command setup with docker compose |
 | 📚 **Educational** | Learn by exploiting vs defending the same endpoints |
 
 ---
 
 ## 🚀 Quick Start
 
-### Option 1: Docker Compose (Recommended) ⭐
+### Option 1: Public deploy behind Caddy (one command)
+Requires an existing Caddy container that serves your domains (default name `stocky-caddy-1`) and a DNS A record for the new domain.
 ```bash
-docker-compose up -d
+./deploy.sh apitester.example.com
 ```
+The script generates a random `SECRET_KEY` in `.env`, builds and starts the containers, connects Caddy to the `apitester_default` network, appends a site block to your Caddyfile (after taking a backup), validates it, and reloads Caddy.
 
-Access the suite:
-- **Dashboard:** http://localhost:5000
-- **Secure API:** http://localhost:8001
-- **Insecure API:** http://localhost:8000
+Then open `https://apitester.example.com`:
+- **Dashboard:** `/security-api/`
+- **Secure API:** `/security-api/secure/api/v1/...`
+- **Insecure API:** `/security-api/insecure/api/v1/...`
 
-### Option 2: Local Development
-
-**Backend Setup:**
+### Option 2: Local only
 ```bash
-pip install -r requirements.txt
-python app.py  # Runs on http://localhost:8001 & 8000
+echo "SECRET_KEY=$(openssl rand -hex 32)" > .env
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ```
+Open http://localhost:5000/security-api/ . The APIs are routed by the dashboard's nginx, at the same paths as above.
 
-**Frontend Setup:**
-```bash
-cd frontend
-npm install
-npm start  # Runs on http://localhost:5000
+### Architecture
 ```
+Caddy (TLS) ──> frontend nginx :3000 ──┬─> /security-api/            React dashboard
+                                       ├─> /security-api/secure/   ─> secure-api   :8001
+                                       └─> /security-api/insecure/ ─> insecure-api :8000
+```
+No container publishes a port to the host. Both APIs keep their data **in memory**: it resets on every restart.
+
+### ⚠️ Safe-for-public changes
+- `POST /api/v1/cache/load` on the insecure API **simulates** pickle RCE. It parses the payload's opcodes with `pickletools` and reports what `pickle.loads()` *would* execute, but never runs it.
+- The insecure API runs with `debug=False`, as a non-root user, on a read-only filesystem with no capabilities and memory/PID limits.
+- `GET /api/v1/users/<id>` SQL injection is **simulated**: it returns the query it would have built.
 
 ---
 
 ## 🔐 Security Comparison Matrix
 
-### Secure API (Port 8001) ✅
+### Secure API ✅
 
 ```
 Authentication      │ JWT + bcrypt (24h expiration)
@@ -82,7 +88,7 @@ CORS               │ Restricted origins
 Security Headers   │ CSP, X-Frame, HSTS, etc
 ```
 
-### Insecure API (Port 8000) ❌
+### Insecure API ❌
 
 ```
 Authentication      │ ❌ Weak JWT (hardcoded secret)
@@ -107,7 +113,7 @@ Security Headers   │ ❌ NONE
 
 **Secure API ✅**
 ```bash
-curl -X POST http://localhost:8001/api/v1/auth/register \
+curl -X POST http://localhost:5000/security-api/secure/api/v1/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email":"test@example.com","password":"123"}'
 ```
@@ -118,7 +124,7 @@ Response: **400 Bad Request**
 
 **Insecure API ❌**
 ```bash
-curl -X POST http://localhost:8000/api/v1/auth/register \
+curl -X POST http://localhost:5000/security-api/insecure/api/v1/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email":"test@example.com","password":"123"}'
 ```
@@ -134,7 +140,7 @@ Response: **201 Created** (Password exposed in response!)
 
 **Secure API ✅**
 ```bash
-curl http://localhost:8001/api/v1/users
+curl http://localhost:5000/security-api/secure/api/v1/users
 ```
 Response: **401 Unauthorized**
 ```json
@@ -143,7 +149,7 @@ Response: **401 Unauthorized**
 
 **Insecure API ❌**
 ```bash
-curl http://localhost:8000/api/v1/users
+curl http://localhost:5000/security-api/insecure/api/v1/users
 ```
 Response: **200 OK** - ALL USERS EXPOSED!
 ```json
@@ -154,44 +160,19 @@ Response: **200 OK** - ALL USERS EXPOSED!
 ```
 </details>
 
-### Test 3: User Impersonation (Create Orders)
-<details>
-<summary><strong>Expand to see responses</strong></summary>
-
-**Secure API ✅**
-```bash
-curl -X POST http://localhost:8001/api/v1/orders \
-  -H "Authorization: Bearer <valid_token>" \
-  -H "Content-Type: application/json" \
-  -d '{"total":99.99,"items":["item1","item2"]}'
-```
-Response: **201 Created** (Order created for authenticated user only)
-
-**Insecure API ❌**
-```bash
-curl -X POST http://localhost:8000/api/v1/orders \
-  -H "Content-Type: application/json" \
-  -d '{"user_id":999,"total":1000000,"items":["free_item"]}'
-```
-Response: **201 Created** (Order created as ANY user!)
-```json
-{"id": 100, "user_id": 999, "total": 1000000, "created_by": "attacker"}
-```
-</details>
-
 ### Test 4: SQL Injection
 <details>
 <summary><strong>Expand to see responses</strong></summary>
 
 **Secure API ✅**
 ```bash
-curl http://localhost:8001/api/v1/users/1%20OR%201=1
+curl http://localhost:5000/security-api/secure/api/v1/users/1%20OR%201=1
 ```
 Response: **404 Not Found** (Safe parameterized query)
 
 **Insecure API ❌**
 ```bash
-curl http://localhost:8000/api/v1/users/1%20OR%201=1
+curl http://localhost:5000/security-api/insecure/api/v1/users/1%20OR%201=1
 ```
 Response: **200 OK** (Vulnerable!)
 ```json
@@ -210,15 +191,15 @@ Raw Query: `SELECT * FROM users WHERE id = 1 OR 1=1`
 **Secure API ✅**
 ```bash
 curl -H "Authorization: Bearer <user2_token>" \
-     http://localhost:8001/api/v1/orders/1
+     http://localhost:5000/security-api/secure/api/v1/orders/1
 ```
 Response: **403 Forbidden** (Ownership check enforced)
 
 **Insecure API ❌**
 ```bash
-curl http://localhost:8000/api/v1/orders/1
-curl http://localhost:8000/api/v1/orders/2
-curl http://localhost:8000/api/v1/orders/999
+curl http://localhost:5000/security-api/insecure/api/v1/orders/1
+curl http://localhost:5000/security-api/insecure/api/v1/orders/2
+curl http://localhost:5000/security-api/insecure/api/v1/orders/999
 ```
 Response: **200 OK** (Returns anyone's order!)
 ```json
@@ -232,19 +213,19 @@ Response: **200 OK** (Returns anyone's order!)
 
 **Secure API ✅**
 ```bash
-curl -X POST http://localhost:8001/api/v1/user/update \
+curl -X POST http://localhost:5000/security-api/secure/api/v1/user/update \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
-  -d '{"name":"John","role":"admin"}'
+  -d '{"phone":"555-0100","role":"admin"}'
 ```
-Response: **200 OK** (Field ignored, role stays "user")
+Response: **200 OK** (`phone` updated, `role` silently ignored)
 ```json
-{"name": "John", "role": "user"}
+{"status": "updated"}
 ```
 
 **Insecure API ❌**
 ```bash
-curl -X POST http://localhost:8000/api/v1/user/update \
+curl -X POST http://localhost:5000/security-api/insecure/api/v1/user/update \
   -H "Content-Type: application/json" \
   -d '{"name":"Hacker","role":"admin","email":"new@example.com"}'
 ```
@@ -267,7 +248,7 @@ Response: **200 OK** (User is now admin!)
 **Insecure API ❌**
 ```bash
 for i in {1..100}; do
-  curl -X POST http://localhost:8000/api/v1/auth/login \
+  curl -X POST http://localhost:5000/security-api/insecure/api/v1/auth/login \
     -d '{"email":"admin@example.com","password":"attempt'$i'"}'
 done
 # All 100 requests succeed instantly - NO RATE LIMITING!
@@ -278,7 +259,7 @@ done
 
 ## 🛣️ Endpoints Overview
 
-### Secure API (8001) - 17 Protected Endpoints
+### Secure API - Protected Endpoints
 
 ```yaml
 Authentication:
@@ -293,22 +274,20 @@ User Management:
   POST   /api/v1/user/update         ✅ Field whitelisting
 
 Data Access:
-  GET    /api/v1/products            ✅ Auth required
   GET    /api/v1/data                ✅ Own data only (IDOR proof)
   GET    /api/v1/data/sensitive      ✅ Bearer token auth
   GET|POST /api/v1/profile           ✅ CORS protected
 
 Order Management:
-  GET|POST /api/v1/orders            ✅ Ownership verification
   GET    /api/v1/orders/:id          ✅ IDOR prevention
 
 Utilities:
   POST   /api/v1/cache/load          ✅ JSON only (no pickle)
-  GET    /health                     ✅ Security headers
+  GET    /health                     ✅ Health check
   GET    /api/v1/info                ✅ Safe information
 ```
 
-### Insecure API (8000) - 17 Vulnerable Endpoints
+### Insecure API - Vulnerable Endpoints
 
 ```yaml
 Authentication:
@@ -318,22 +297,20 @@ Authentication:
 
 User Management:
   GET    /api/v1/users               ❌ NO AUTH - Full enumeration
-  GET    /api/v1/users/:id           ❌ SQL injection vulnerable
+  GET    /api/v1/users/:id           ❌ SQL injection (simulated)
   GET    /api/v1/admin/users         ❌ NO AUTH - Anyone is admin
   POST   /api/v1/user/update         ❌ Mass assignment
 
 Data Access:
-  GET    /api/v1/products            ❌ No authentication
   GET    /api/v1/data                ❌ IDOR - Access anyone's data
   GET    /api/v1/data/sensitive      ❌ API key in URL parameter
   GET|POST /api/v1/profile           ❌ CORS allow all origins
 
 Order Management:
-  GET|POST /api/v1/orders            ❌ Can impersonate any user
   GET    /api/v1/orders/:id          ❌ IDOR - Full access
 
 Utilities:
-  POST   /api/v1/cache/load          ❌ Pickle RCE vulnerability
+  POST   /api/v1/cache/load          ❌ Pickle RCE (simulated)
   POST   /api/v1/brute/login         ❌ No rate limiting
   GET    /api/v1/info                ❌ No security headers
 ```
@@ -375,31 +352,6 @@ Test User:
 
 ---
 
-## 🏗️ Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    API Testing Suite                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                               │
-│  ┌────────────────┐  ┌────────────────┐  ┌──────────────┐  │
-│  │  Dashboard     │  │  Secure API    │  │ Insecure API │  │
-│  │  (React)       │  │  Port 8001     │  │  Port 8000   │  │
-│  │  Port 5000     │  │  ✅ Hardened   │  │  ❌ Vulns    │  │
-│  └────────────────┘  └────────────────┘  └──────────────┘  │
-│          │                   │                   │            │
-│          └───────────────────┴───────────────────┘            │
-│                               │                               │
-│                      ┌────────────────┐                       │
-│                      │  PostgreSQL    │                       │
-│                      │  Data Storage  │                       │
-│                      └────────────────┘                       │
-│                                                               │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
 ## 🛠️ Requirements
 
 | Tool | Version | Purpose |
@@ -408,7 +360,6 @@ Test User:
 | 🐳 Docker Compose | Latest | Orchestration |
 | 🟢 Node.js | 18+ | Frontend build (local only) |
 | 🐍 Python | 3.9+ | Backend runtime (local only) |
-| 🗄️ PostgreSQL | 13+ | Database (included in compose) |
 
 ---
 
@@ -417,41 +368,41 @@ Test User:
 ### Start Services
 ```bash
 # Launch entire suite
-docker-compose up -d
+docker compose up -d
 
 # Follow logs in real-time
-docker-compose logs -f
+docker compose logs -f
 ```
 
 ### Access Points
 ```
 Dashboard:     http://localhost:5000
-Secure API:    http://localhost:8001/api/v1
-Insecure API:  http://localhost:8000/api/v1
-Health Check:  http://localhost:8001/health
+Secure API:    http://localhost:5000/security-api/secure/api/v1
+Insecure API:  http://localhost:5000/security-api/insecure/api/v1
+Health Check:  http://localhost:5000/security-api/secure/health
 ```
 
 ### Stop Services
 ```bash
-docker-compose down
+docker compose down
 ```
 
 ### Complete Reset
 ```bash
-docker-compose down -v
-docker-compose build --no-cache
-docker-compose up -d
+docker compose down -v
+docker compose build --no-cache
+docker compose up -d
 ```
 
 ### View Logs
 ```bash
 # All services
-docker-compose logs -f
+docker compose logs -f
 
 # Specific service
-docker-compose logs -f secure-api
-docker-compose logs -f insecure-api
-docker-compose logs -f react-dashboard
+docker compose logs -f secure-api
+docker compose logs -f insecure-api
+docker compose logs -f frontend
 ```
 
 ---
@@ -501,13 +452,13 @@ A: The security patterns follow OWASP best practices and can be adapted for prod
 A: Side-by-side comparison is one of the most effective learning methods. Seeing the attack vs. defense together reinforces security principles.
 
 **Q: How long does setup take?**  
-A: Under 1 minute with Docker Compose. Run `docker-compose up -d` and you're ready to test.
+A: A few minutes for the first build. Run `./deploy.sh <domain>` or the Option 2 command.
 
 **Q: Can I modify the code?**  
 A: Absolutely! Both APIs are educational tools. Modify, experiment, and learn by breaking things.
 
 **Q: What if I want to test locally?**  
-A: Use Option 2 (Local Development). Install requirements and run `python app.py` for the backend.
+A: Use Option 2 (Local only) above.
 
 **Q: Are there any prerequisites?**  
 A: Just Docker & Docker Compose. Everything else is included in the containers.
@@ -544,9 +495,9 @@ A: Just Docker & Docker Compose. Everything else is included in the containers.
 | Metric | Value |
 |--------|-------|
 | 🔐 OWASP Vulnerabilities | 10 |
-| 🛣️ Total Endpoints | 34 (17 × 2) |
+| 🛣️ Total Endpoints | 27 (13 + 14) |
 | 📊 Test Cases | 30+ |
-| 🐳 Docker Services | 4 |
+| 🐳 Docker Services | 3 |
 | 📚 Documentation | Comprehensive |
 | ⏱️ Setup Time | < 1 minute |
 

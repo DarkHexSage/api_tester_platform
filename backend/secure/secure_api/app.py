@@ -9,15 +9,24 @@ import bcrypt
 import re
 from datetime import datetime, timedelta
 from functools import wraps
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 app = Flask(__name__)
+
+# ✅ Behind Caddy: trust ONE proxy hop so rate limiting sees the real client IP
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 # ============================================
 # SECURITY CONFIGURATION
 # ============================================
 
 # ✅ FIX 4 & 1: Environment variables + strong secrets
-app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'change-me-in-production')
+# No fallback: a default secret means anyone can forge tokens. Refuse to start.
+SECRET_KEY = os.environ.get('SECRET_KEY', '')
+if len(SECRET_KEY) < 32:
+    raise SystemExit("SECRET_KEY env var is required (min 32 chars). "
+                     "Generate one with: openssl rand -hex 32")
+app.config['SECRET_KEY'] = SECRET_KEY
 JWT_EXPIRATION_HOURS = int(os.getenv('JWT_EXPIRATION_HOURS', '24'))
 
 # ✅ Rate limiting to prevent brute force
@@ -30,7 +39,8 @@ limiter = Limiter(
 # ✅ FIX 7: CORS properly configured
 CORS(app, resources={
     r"/api/*": {
-        "origins": ["http://localhost:8001", "https://yourdomain.com"],
+        "origins": [o.strip() for o in os.getenv(
+            'ALLOWED_ORIGINS', 'http://localhost:5000').split(',') if o.strip()],
         "methods": ["GET", "POST", "PUT", "DELETE"],
         "allow_headers": ["Content-Type", "Authorization"],
         "max_age": 3600
@@ -46,7 +56,7 @@ CORS(app, resources={
 def add_security_headers(response):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'DENY'
-    response.headers['X-XSS-Protection'] = '1; mode=block'
+    response.headers['X-XSS-Protection'] = '0'  # legacy XSS auditor is deprecated/harmful
     response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
     response.headers['Content-Security-Policy'] = "default-src 'self'"
     return response
@@ -82,6 +92,10 @@ orders = [
 ]
 
 next_user_id = 3
+
+# ✅ Used when the email doesn't exist, so failed logins take the same time
+# whether or not the account exists (prevents user enumeration by timing)
+DUMMY_HASH = bcrypt.hashpw(b"dummy-password-for-timing", bcrypt.gensalt())
 
 # ============================================
 # INPUT VALIDATION
@@ -170,7 +184,7 @@ def register():
     """✅ SECURE: Register with validation"""
     global next_user_id
     
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     
     email = data.get('email', '').strip()
     password = data.get('password', '')
@@ -223,7 +237,7 @@ def register():
 @limiter.limit("5 per minute")  # ✅ FIX 5: Rate limiting
 def login():
     """✅ SECURE: Strong JWT with expiration"""
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     email = data.get('email')
     password = data.get('password')
     
@@ -233,7 +247,9 @@ def login():
     user = next((u for u in users if u['email'] == email), None)
     
     # ✅ FIX 6: Use bcrypt for password verification
-    if not user or not bcrypt.checkpw(password.encode(), user['password_hash']):
+    hash_to_check = user['password_hash'] if user else DUMMY_HASH
+    password_ok = bcrypt.checkpw(password.encode(), hash_to_check)
+    if not user or not password_ok:
         return jsonify({"error": "Invalid credentials"}), 401
     
     # ✅ Strong token with expiration
@@ -334,12 +350,7 @@ def sensitive_data():
 # ============================================
 # FIX 5: Missing Rate Limiting
 # ============================================
-
-@app.route('/api/v1/auth/login', methods=['POST'])
-@limiter.limit("5 per minute")  # ✅ RATE LIMITING!
-def protected_login():
-    """Already has rate limiting above"""
-    pass
+# ✅ Applied with @limiter.limit("5 per minute") on /auth/login and /auth/register above.
 
 # ============================================
 # FIX 6: IDOR (Insecure Direct Object References)
@@ -384,7 +395,7 @@ def profile():
 @require_auth
 def update_user():
     """✅ SECURE: Only allow safe fields"""
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     
     # ✅ SECURE: Whitelist of allowed fields only!
     allowed_fields = ['email', 'phone', 'address']
@@ -394,6 +405,15 @@ def update_user():
     if not user:
         return jsonify({"error": "User not found"}), 404
     
+    # ✅ Validate email changes the same way /register does
+    if 'email' in data:
+        new_email = str(data['email']).strip()
+        if not is_valid_email(new_email):
+            return jsonify({"error": "Invalid email format"}), 400
+        if new_email != user['email'] and user_exists(new_email):
+            return jsonify({"error": "Email already registered"}), 409
+        data['email'] = new_email
+
     # Only update allowed fields
     for field in allowed_fields:
         if field in data:
@@ -413,8 +433,10 @@ def update_user():
 @require_auth
 def load_cache():
     """✅ SECURE: Use JSON instead of pickle"""
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     cache_data = data.get('cache_data')
+    if not isinstance(cache_data, str):
+        return jsonify({"error": "cache_data must be a JSON string"}), 400
     
     # ✅ SECURE: JSON is safe (no code execution)
     # Never use pickle!
@@ -435,6 +457,10 @@ def api_data():
     """Security headers applied to all responses"""
     # Headers are set in @app.after_request above
     return jsonify({"data": "secure"})
+
+@app.route('/health', methods=['GET'])
+def health():
+    return jsonify({"status": "ok"})
 
 # ============================================
 # INFO ENDPOINT

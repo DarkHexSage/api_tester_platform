@@ -3,7 +3,7 @@ import jwt
 import json
 from datetime import datetime, timedelta
 import os
-import pickle
+import pickletools
 import base64
 
 app = Flask(__name__)
@@ -253,8 +253,12 @@ def update_user():
 
 @app.route('/api/v1/cache/load', methods=['POST'])
 def load_cache():
-    """🚨 Insecure deserialization - SIMULATED on the public demo (real pickle.loads = RCE)"""
-    import pickletools
+    """🚨 Insecure deserialization (SIMULATED for the public demo).
+
+    The vulnerable pattern is:  pickle.loads(base64.b64decode(data))  -> RCE.
+    This demo only *parses* the pickle opcodes with pickletools (never executes
+    anything) and reports what a real pickle.loads() would have done.
+    """
     data = (request.get_json(silent=True) or {}).get('cache_data', '')
     try:
         raw = base64.b64decode(data)
@@ -262,15 +266,20 @@ def load_cache():
     except Exception:
         return jsonify({"error": "Invalid cache data"}), 400
 
-    dangerous = {"REDUCE", "GLOBAL", "STACK_GLOBAL", "INST", "OBJ", "NEWOBJ", "NEWOBJ_EX", "BUILD"}
+    dangerous = {"REDUCE", "GLOBAL", "STACK_GLOBAL", "INST", "OBJ",
+                 "NEWOBJ", "NEWOBJ_EX", "BUILD"}
     hits = sorted({op.name for op, arg, pos in ops if op.name in dangerous})
-    imports = [arg for op, arg, pos in ops if op.name == "GLOBAL"]
+    strings = [arg for op, arg, pos in ops
+               if op.name in ("GLOBAL", "SHORT_BINUNICODE", "BINUNICODE", "UNICODE")]
+
     return jsonify({
         "vulnerable": True,
         "would_execute_code": bool(hits),
         "dangerous_opcodes": hits,
-        "imports_requested": imports,
-        "note": "A real pickle.loads() here executes this payload. Disabled on the public demo."
+        "payload_strings": strings[:20],
+        "vulnerable_code": "pickle.loads(base64.b64decode(cache_data))",
+        "note": "A real pickle.loads() here would execute this payload (RCE). "
+                "Execution is disabled on the public demo."
     })
 
 # ============================================
@@ -329,7 +338,7 @@ def api_info():
                 "GET /api/v1/orders/<id> - IDOR test",
                 "GET|POST /api/v1/profile - CORS test",
                 "POST /api/v1/user/update - Mass assignment test",
-                "POST /api/v1/cache/load - Pickle RCE test",
+                "POST /api/v1/cache/load - Pickle RCE test (simulated)",
                 "GET /api/v1/data - Missing security headers test"
             ]
         }
@@ -358,4 +367,4 @@ if __name__ == '__main__':
     print("  Vulnerabilities: /api/v1/admin/users, /api/v1/data/sensitive, etc.")
     print("="*70 + "\n")
     
-    app.run(debug=True, port=8000, host='0.0.0.0')
+    app.run(debug=False, port=8000, host='0.0.0.0')

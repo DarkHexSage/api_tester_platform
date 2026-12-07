@@ -1,0 +1,16 @@
+
+__DOMAIN__ {
+        encode zstd gzip
+
+        request_body {
+                max_size 1MB
+        }
+
+        header {
+                Strict-Transport-Security "max-age=31536000"
+                -Server
+        }
+
+        # Dashboard + both APIs are routed by the frontend's nginx
+        reverse_proxy security-api-frontend:3000
+}
